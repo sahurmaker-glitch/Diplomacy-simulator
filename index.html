@@ -1,0 +1,320 @@
+        ```react
+import React, { useState, useEffect, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getFirestore, collection, doc, setDoc, onSnapshot, 
+  addDoc, serverTimestamp, updateDoc, deleteDoc, query, where 
+} from 'firebase/firestore';
+import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { 
+  Send, Shield, Sword, TrendingUp, Globe, Bot, X, 
+  MessageSquare, Mail, Rocket, Handshake, Skull, Trophy 
+} from 'lucide-react';
+
+/**
+ * ПРИМЕЧАНИЕ ДЛЯ GITHUB:
+ * Если вы используете Vite, замените JSON.parse(__firebase_config) на:
+ * {
+ * apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+ * ... и так далее
+ * }
+ */
+const firebaseConfig = typeof __firebase_config !== 'undefined' 
+  ? JSON.parse(__firebase_config) 
+  : {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT.firebaseapp.com",
+      projectId: "YOUR_PROJECT_ID",
+      storageBucket: "YOUR_PROJECT.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = 'country-balls-war-github-edition';
+
+const App = () => {
+  const [user, setUser] = useState(null);
+  const [mode, setMode] = useState(null);
+  const [isRegistered, setIsRegistered] = useState(false);
+  const [showChat, setShowChat] = useState(false);
+  const [players, setPlayers] = useState([]);
+  const [messages, setMessages] = useState([]);
+  const [newMessage, setNewMessage] = useState('');
+  const [battleResult, setBattleResult] = useState(null);
+  const [allianceRequest, setAllianceRequest] = useState(null);
+  
+  const [gameState, setGameState] = useState({
+    countryName: '',
+    gold: 1000,
+    army: 200,
+    territory: 10,
+    techLevel: 1,
+    color: `hsl(${Math.random() * 360}, 70%, 50%)`,
+    allies: []
+  });
+
+  const chatEndRef = useRef(null);
+
+  useEffect(() => {
+    const login = async () => {
+      try {
+        await signInAnonymously(auth);
+      } catch (e) {
+        console.warn("Offline mode active or Firebase config missing");
+      }
+    };
+    login();
+    const unsub = onAuthStateChanged(auth, setUser);
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (!user || !isRegistered || mode !== 'multiplayer') return;
+
+    // Подписка на список игроков
+    const pRef = collection(db, 'artifacts', appId, 'public', 'data', 'players');
+    const unsubP = onSnapshot(pRef, (s) => {
+      const list = s.docs.map(d => ({ uid: d.id, ...d.data() }));
+      setPlayers(list);
+      const me = list.find(p => p.uid === user.uid);
+      if (me) setGameState(v => ({ ...v, ...me, allies: me.allies || [] }));
+    });
+
+    // Подписка на чат
+    const cRef = collection(db, 'artifacts', appId, 'public', 'data', 'chat');
+    const unsubC = onSnapshot(cRef, (s) => {
+      const msgs = s.docs.map(d => ({ id: d.id, ...d.data() }))
+        .sort((a,b) => (a.timestamp?.toMillis() || 0) - (b.timestamp?.toMillis() || 0));
+      setMessages(msgs.slice(-50));
+    });
+
+    // Запросы на альянс
+    const aRef = collection(db, 'artifacts', appId, 'public', 'data', 'alliances');
+    const qA = query(aRef, where('toId', '==', user.uid), where('status', '==', 'pending'));
+    const unsubA = onSnapshot(qA, (s) => {
+      if (!s.empty) setAllianceRequest({ id: s.docs[0].id, ...s.docs[0].data() });
+      else setAllianceRequest(null);
+    });
+
+    return () => { unsubP(); unsubC(); unsubA(); };
+  }, [user, isRegistered, mode]);
+
+  useEffect(() => {
+    if (mode === 'bots') {
+      setPlayers([
+        { uid: 'b1', countryName: 'ИИ-Империя', gold: 1500, army: 400, color: '#ff4444', isBot: true },
+        { uid: 'b2', countryName: 'Бот-Союз', gold: 1200, army: 300, color: '#4444ff', isBot: true }
+      ]);
+    }
+  }, [mode]);
+
+  useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
+
+  const handleAction = async (type) => {
+    let update = { ...gameState };
+    if (type === 'tax') update.gold += 200;
+    if (type === 'army' && update.gold >= 300) { update.gold -= 300; update.army += 100; }
+    if (type === 'tech' && update.gold >= 800) { update.gold -= 800; update.techLevel += 1; }
+    
+    setGameState(update);
+    if (mode === 'multiplayer' && user) {
+      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'players', user.uid), update);
+    }
+  };
+
+  const startAttack = async (target) => {
+    if (gameState.army < 50) return;
+    const myPower = gameState.army * (1 + gameState.techLevel * 0.2);
+    const enemyPower = target.army * 1.1;
+    const win = myPower > enemyPower;
+    const loss = Math.floor(gameState.army * (win ? 0.15 : 0.45));
+    const gain = win ? Math.floor(target.gold * 0.25) : 0;
+
+    const myUpdate = { 
+      army: Math.max(0, gameState.army - loss), 
+      gold: gameState.gold + gain,
+      territory: gameState.territory + (win ? 1 : 0)
+    };
+    
+    setGameState(s => ({...s, ...myUpdate}));
+
+    if (mode === 'multiplayer' && user) {
+      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'players', user.uid), myUpdate);
+      if (!target.isBot) {
+        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'players', target.uid), {
+          army: Math.max(0, target.army - Math.floor(target.army * 0.3)),
+          gold: Math.max(0, target.gold - gain)
+        });
+      }
+      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'chat'), {
+        text: win ? `⚔️ ${gameState.countryName} захватила ресурсы ${target.countryName}!` : `🛡️ ${target.countryName} отбила атаку ${gameState.countryName}`,
+        sender: 'История', senderId: 'sys', timestamp: serverTimestamp()
+      });
+    }
+    setBattleResult({ victory: win, loss, gain, name: target.countryName });
+  };
+
+  if (!mode) return (
+    <div className="h-screen bg-zinc-950 flex flex-col items-center justify-center p-10 font-sans">
+      <h1 className="text-5xl font-black text-white italic tracking-tighter mb-12">CB STRATEGY</h1>
+      <div className="flex flex-col w-full max-w-xs gap-4">
+        <button onClick={() => setMode('multiplayer')} className="bg-blue-600 hover:bg-blue-500 p-6 rounded-3xl text-white font-black text-xl transition-all active:scale-95 shadow-xl shadow-blue-900/20 uppercase italic">Мультиплеер</button>
+        <button onClick={() => setMode('bots')} className="bg-zinc-800 hover:bg-zinc-700 p-6 rounded-3xl text-white font-black text-xl transition-all active:scale-95 uppercase italic">Одиночная</button>
+      </div>
+    </div>
+  );
+
+  if (!isRegistered) return (
+    <div className="h-screen bg-zinc-950 flex items-center justify-center p-6 font-sans">
+      <div className="bg-zinc-900 p-8 rounded-[2.5rem] w-full max-w-sm border border-zinc-800">
+        <h2 className="text-white text-center font-black mb-8 uppercase tracking-widest italic">Новая Держава</h2>
+        <input 
+          className="w-full bg-zinc-950 p-5 rounded-2xl text-white mb-6 border border-zinc-700 text-center font-bold text-xl uppercase" 
+          placeholder="Название..."
+          value={gameState.countryName} 
+          onChange={e => setGameState({...gameState, countryName: e.target.value.toUpperCase()})} 
+          maxLength={12}
+        />
+        <button 
+          onClick={() => { if(gameState.countryName) setIsRegistered(true); }} 
+          className="w-full bg-white p-5 rounded-2xl text-black font-black uppercase tracking-widest hover:bg-zinc-200 transition-colors"
+        >
+          Создать
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="h-screen bg-zinc-950 text-white flex flex-col overflow-hidden font-sans">
+      {/* Шапка */}
+      <header className="p-4 bg-zinc-900/50 backdrop-blur-md flex justify-between items-center border-b border-white/5 sticky top-0 z-50">
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-full border-2 border-white/10" style={{backgroundColor: gameState.color}}></div>
+          <span className="font-black text-sm uppercase italic tracking-tighter">{gameState.countryName}</span>
+        </div>
+        <div className="flex gap-4">
+          <div className="flex flex-col items-end">
+            <span className="text-[10px] text-zinc-500 font-bold uppercase">Золото</span>
+            <span className="text-yellow-500 font-black text-sm tracking-tight">{gameState.gold}</span>
+          </div>
+          <div className="flex flex-col items-end">
+            <span className="text-[10px] text-zinc-500 font-bold uppercase">Армия</span>
+            <span className="text-red-500 font-black text-sm tracking-tight">{gameState.army}</span>
+          </div>
+        </div>
+      </header>
+
+      {/* Контент */}
+      <main className="flex-1 overflow-y-auto p-4 space-y-6 pb-24">
+        {/* Панель управления */}
+        <div className="grid grid-cols-3 gap-3">
+          <button onClick={() => handleAction('tax')} className="bg-zinc-900 hover:bg-zinc-800 p-4 rounded-2xl border border-white/5 flex flex-col items-center transition-all active:scale-95">
+            <TrendingUp size={24} className="text-yellow-500 mb-2"/>
+            <span className="text-[9px] font-black uppercase text-zinc-400">Налоги</span>
+          </button>
+          <button onClick={() => handleAction('army')} className="bg-zinc-900 hover:bg-zinc-800 p-4 rounded-2xl border border-white/5 flex flex-col items-center transition-all active:scale-95">
+            <Shield size={24} className="text-red-500 mb-2"/>
+            <span className="text-[9px] font-black uppercase text-zinc-400">Набор</span>
+          </button>
+          <button onClick={() => handleAction('tech')} className="bg-zinc-900 hover:bg-zinc-800 p-4 rounded-2xl border border-white/5 flex flex-col items-center transition-all active:scale-95">
+            <Rocket size={24} className="text-blue-500 mb-2"/>
+            <span className="text-[9px] font-black uppercase text-zinc-400">Наука</span>
+          </button>
+        </div>
+
+        {/* Мир */}
+        <div className="space-y-3">
+          <h3 className="text-[10px] font-black uppercase text-zinc-600 tracking-[0.3em] ml-2 italic">Глобальная Арена</h3>
+          {players.map(p => (
+            <div key={p.uid} className={`p-5 rounded-3xl flex items-center justify-between border ${p.uid === user?.uid ? 'border-blue-500/30 bg-blue-500/5 shadow-lg shadow-blue-500/5' : 'border-white/5 bg-zinc-900/50'}`}>
+              <div className="flex items-center gap-4">
+                <div className="w-10 h-10 rounded-full border-2 border-white/5" style={{backgroundColor: p.color}}></div>
+                <div>
+                  <div className="text-sm font-black uppercase italic tracking-tight">{p.countryName}</div>
+                  <div className="text-[10px] text-zinc-500 font-bold uppercase mt-1">
+                    ⚔️ {p.army} • 🏰 {p.territory || 10}
+                  </div>
+                </div>
+              </div>
+              {p.uid !== user?.uid && (
+                <div className="flex gap-2">
+                  <button onClick={() => startAttack(p)} className="p-3 bg-red-600/10 text-red-500 hover:bg-red-600 hover:text-white rounded-xl transition-all"><Sword size={18}/></button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </main>
+
+      {/* Чат */}
+      {showChat && (
+        <div className="fixed inset-0 bg-zinc-950 z-[100] flex flex-col border-t border-white/5 lg:relative lg:inset-auto lg:h-80">
+          <div className="p-4 flex justify-between items-center bg-zinc-900 border-b border-white/5">
+            <span className="font-black text-xs uppercase tracking-widest text-blue-500 italic">Сводка событий</span>
+            <button onClick={() => setShowChat(false)} className="p-1 hover:bg-zinc-800 rounded-lg"><X/></button>
+          </div>
+          <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-zinc-950/50">
+            {messages.map((m, i) => (
+              <div key={i} className={`flex flex-col ${m.senderId === user?.uid ? 'items-end' : 'items-start'}`}>
+                <span className="text-[8px] text-zinc-500 uppercase font-black mb-1 px-1">{m.sender}</span>
+                <div className={`p-3 rounded-2xl text-[11px] max-w-[85%] font-medium leading-relaxed ${m.senderId === user?.uid ? 'bg-blue-600 text-white rounded-tr-none' : 'bg-zinc-800 text-zinc-200 rounded-tl-none'}`}>
+                  {m.text}
+                </div>
+              </div>
+            ))}
+            <div ref={chatEndRef} />
+          </div>
+          <form className="p-4 bg-zinc-900 flex gap-2" onSubmit={e => {
+            e.preventDefault();
+            if (!newMessage.trim()) return;
+            if (mode === 'multiplayer') addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'chat'), { text: newMessage, sender: gameState.countryName, senderId: user.uid, timestamp: serverTimestamp() });
+            else setMessages(m => [...m, { text: newMessage, sender: gameState.countryName, senderId: 'local' }]);
+            setNewMessage('');
+          }}>
+            <input 
+              className="flex-1 bg-zinc-950 p-4 rounded-xl text-xs outline-none border border-white/5 focus:border-blue-500/50 transition-all" 
+              placeholder="Введите приказ..." 
+              value={newMessage} 
+              onChange={e => setNewMessage(e.target.value)}
+            />
+            <button className="bg-blue-600 p-4 rounded-xl hover:bg-blue-500 transition-colors"><Send size={18}/></button>
+          </form>
+        </div>
+      )}
+
+      {/* Результат боя */}
+      {battleResult && (
+        <div className="fixed inset-0 bg-black/90 flex items-center justify-center p-6 z-[200] backdrop-blur-sm">
+          <div className={`p-8 rounded-[3rem] border-2 w-full max-w-xs text-center bg-zinc-900 shadow-2xl ${battleResult.victory ? 'border-green-500 shadow-green-500/10' : 'border-red-500 shadow-red-500/10'}`}>
+            <div className="flex justify-center mb-4">
+              {battleResult.victory ? <Trophy size={48} className="text-green-500"/> : <Skull size={48} className="text-red-500"/>}
+            </div>
+            <div className="text-2xl font-black mb-2 uppercase italic tracking-tighter">{battleResult.victory ? 'Победа!' : 'Разгром'}</div>
+            <p className="text-xs text-zinc-500 font-bold uppercase mb-6 tracking-widest">{battleResult.name}</p>
+            <div className="space-y-2 mb-8 font-mono text-xs">
+              <div className="flex justify-between border-b border-white/5 pb-1"><span>Потери:</span> <span className="text-red-500">-{battleResult.loss} ⚔️</span></div>
+              {battleResult.victory && <div className="flex justify-between border-b border-white/5 pb-1"><span>Трофеи:</span> <span className="text-yellow-500">+{battleResult.gain} 💰</span></div>}
+            </div>
+            <button onClick={() => setBattleResult(null)} className="w-full bg-white text-black p-4 rounded-2xl font-black uppercase tracking-widest active:scale-95 transition-all">Принять</button>
+          </div>
+        </div>
+      </div>
+      )}
+
+      {/* Кнопка чата */}
+      {!showChat && (
+        <button onClick={() => setShowChat(true)} className="fixed bottom-6 right-6 bg-blue-600 hover:bg-blue-500 p-5 rounded-[2rem] shadow-2xl shadow-blue-900/40 z-50 transition-all active:scale-90">
+          <MessageSquare className="text-white" size={24}/>
+        </button>
+      )}
+    </div>
+  );
+};
+
+export default App;
+
+```
